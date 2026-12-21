@@ -5,7 +5,7 @@
 > **Хватит закрывать браузер с 30 вкладками и ставить закачки на паузу перед каждой каткой.**  
 > **GameFreeze Booster** следит за запуском игр и временно **замораживает** тяжёлые фоновые процессы на уровне планировщика Windows, а после выхода из игры — мгновенно возвращает всё как было.
 
-<img width="914" height="727" alt="{D37EBA7D-E53D-46A1-AB8F-1614FF7C23C4}" src="https://github.com/user-attachments/assets/1acb7847-5d1b-4807-9596-22d244c72d61" />
+<img width="912" height="725" alt="{D4637328-34D9-4D2E-8D83-F8CD34F24286}" src="https://github.com/user-attachments/assets/af6e5047-00fd-46fc-802a-4c9e9f8244b2" />
 
 ---
 
