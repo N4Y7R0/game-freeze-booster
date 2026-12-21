@@ -8,12 +8,13 @@ import threading
 from tkinter import filedialog, messagebox
 import psutil
 import customtkinter as ctk
+import pystray
+from PIL import Image, ImageDraw
 
 APP_DATA_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "GameFreezeBooster")
 os.makedirs(APP_DATA_DIR, exist_ok=True)
 CONFIG_FILE = os.path.join(APP_DATA_DIR, "config.json")
 
-# Жёсткий белый список системных процессов, которые запрещено замораживать
 PROTECTED_PROCESSES = {
     "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
     "lsass.exe", "svchost.exe", "winlogon.exe", "explorer.exe", "dwm.exe",
@@ -46,11 +47,26 @@ def is_admin():
     except Exception:
         return False
 
+def create_tray_icon_image(active=False):
+    """Рисует аккуратную иконку для системного трея без внешних файлов."""
+    size = 64
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    bg_color = "#2ecc71" if active else "#1f6aa5"
+    draw.ellipse((4, 4, size - 4, size - 4), fill=bg_color)
+    # Рисуем крестовину снежинки внутри круга
+    c = size // 2
+    draw.line((c, 14, c, size - 14), fill="white", width=5)
+    draw.line((14, c, size - 14, c), fill="white", width=5)
+    draw.line((19, 19, size - 19, size - 19), fill="white", width=4)
+    draw.line((19, size - 19, size - 19, 19), fill="white", width=4)
+    return img
+
 class GameFreezeBoosterApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("GameFreeze Booster — Auto-Pause Optimizer")
+        self.title("GameFreeze Booster v1.1 — Auto-Pause Optimizer")
         self.geometry("920x700")
         self.minsize(860, 650)
 
@@ -59,20 +75,23 @@ class GameFreezeBoosterApp(ctk.CTk):
         self.targets_list = list(self.config_data.get("targets", DEFAULT_FREEZE_TARGETS))
         self.auto_mode = ctk.BooleanVar(value=self.config_data.get("auto_mode", True))
         self.high_priority = ctk.BooleanVar(value=self.config_data.get("high_priority", True))
+        self.minimize_to_tray = ctk.BooleanVar(value=self.config_data.get("minimize_to_tray", True))
 
         self.is_boost_active = False
         self.active_game_name = None
         self.suspended_pids = set()
         self.monitor_running = True
+        self.tray_icon = None
 
         atexit.register(self.emergency_resume_all)
-        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.protocol("WM_DELETE_WINDOW", self.on_window_close)
 
         self.create_header()
         self.create_body()
         self.create_log_area()
 
         self.refresh_lists_ui()
+        self.setup_tray()
         threading.Thread(target=self.monitor_loop, daemon=True).start()
         self.update_metrics_loop()
 
@@ -96,6 +115,7 @@ class GameFreezeBoosterApp(ctk.CTk):
             "targets": self.targets_list,
             "auto_mode": self.auto_mode.get(),
             "high_priority": self.high_priority.get(),
+            "minimize_to_tray": self.minimize_to_tray.get(),
         }
         try:
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
@@ -103,6 +123,63 @@ class GameFreezeBoosterApp(ctk.CTk):
         except Exception:
             pass
 
+    # ================= СИСТЕМНЫЙ ТРЕЙ =================
+    def setup_tray(self):
+        menu = pystray.Menu(
+            pystray.MenuItem("Открыть окно", self.restore_from_tray, default=True),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("❄️ Заморозить сейчас", lambda: self.after(0, lambda: self.activate_boost("Ручной режим"))),
+            pystray.MenuItem("🔥 Разморозить всё", lambda: self.after(0, self.deactivate_boost)),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Выход (с разморозкой)", self.quit_app_completely)
+        )
+        self.tray_icon = pystray.Icon(
+            "GameFreezeBooster",
+            create_tray_icon_image(active=False),
+            "GameFreeze Booster — Ожидание игры",
+            menu
+        )
+        threading.Thread(target=self.tray_icon.run, daemon=True).start()
+
+    def update_tray_state(self, active, title_text):
+        if self.tray_icon:
+            try:
+                self.tray_icon.icon = create_tray_icon_image(active=active)
+                self.tray_icon.title = title_text
+            except Exception:
+                pass
+
+    def hide_to_tray(self):
+        self.withdraw()
+        if self.tray_icon:
+            try:
+                self.tray_icon.notify("Утилита продолжает следить за запуском игр в фоне.", "GameFreeze Booster свёрнут в трей")
+            except Exception:
+                pass
+
+    def restore_from_tray(self, icon=None, item=None):
+        self.after(0, self._do_restore)
+
+    def _do_restore(self):
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def on_window_close(self):
+        if self.minimize_to_tray.get():
+            self.hide_to_tray()
+        else:
+            self.quit_app_completely()
+
+    def quit_app_completely(self, icon=None, item=None):
+        self.monitor_running = False
+        self.emergency_resume_all()
+        if self.tray_icon:
+            try:
+                self.tray_icon.stop()
+            except Exception:
+                pass
+        self.after(0, self.destroy)
     # ================= ШАПКА И СТАТУС БУСТА =================
     def create_header(self):
         header = ctk.CTkFrame(self)
@@ -150,32 +227,45 @@ class GameFreezeBoosterApp(ctk.CTk):
             command=self.save_config
         ).pack(anchor="e", pady=2)
 
+        ctk.CTkSwitch(
+            right,
+            text="Сворачивать в трей при закрытии",
+            variable=self.minimize_to_tray,
+            command=self.save_config
+        ).pack(anchor="e", pady=2)
+
         btn_row = ctk.CTkFrame(right, fg_color="transparent")
         btn_row.pack(anchor="e", pady=(6, 0))
 
-        self.btn_manual_freeze = ctk.CTkButton(
+        ctk.CTkButton(
             btn_row,
-            text="❄️ Заморозить сейчас",
+            text="❄️ Заморозить",
             fg_color="#1f6aa5",
-            width=155,
+            width=120,
             command=lambda: self.activate_boost("Ручной режим")
-        )
-        self.btn_manual_freeze.pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 5))
 
-        self.btn_manual_resume = ctk.CTkButton(
+        ctk.CTkButton(
             btn_row,
-            text="🔥 Разморозить всё",
+            text="🔥 Разморозить",
             fg_color="#2e8b57",
-            width=145,
+            width=120,
             command=self.deactivate_boost
-        )
-        self.btn_manual_resume.pack(side="left")
+        ).pack(side="left", padx=(0, 5))
+
+        ctk.CTkButton(
+            btn_row,
+            text="🔽 В трей",
+            fg_color="gray35",
+            width=80,
+            command=self.hide_to_tray
+        ).pack(side="left")
+
     # ================= ОСНОВНАЯ ЧАСТЬ: ДВА СПИСКА =================
     def create_body(self):
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=15, pady=4)
 
-        # Левая колонка: Игры-триггеры
         left_col = ctk.CTkFrame(body)
         left_col.pack(side="left", fill="both", expand=True, padx=(0, 7))
 
@@ -194,10 +284,9 @@ class GameFreezeBoosterApp(ctk.CTk):
         ctk.CTkButton(add_game_bar, text="+", width=36, command=self.add_game_from_entry).pack(side="left", padx=(0, 5))
         ctk.CTkButton(add_game_bar, text="Обзор .exe", width=85, fg_color="gray35", command=self.browse_game_exe).pack(side="left")
 
-        self.games_scroll = ctk.CTkScrollableFrame(left_col, height=270)
+        self.games_scroll = ctk.CTkScrollableFrame(left_col, height=260)
         self.games_scroll.pack(fill="both", expand=True, padx=10, pady=(4, 10))
 
-        # Правая колонка: Программы для заморозки
         right_col = ctk.CTkFrame(body)
         right_col.pack(side="right", fill="both", expand=True, padx=(7, 0))
 
@@ -216,9 +305,8 @@ class GameFreezeBoosterApp(ctk.CTk):
         ctk.CTkButton(add_target_bar, text="+", width=36, command=self.add_target_from_entry).pack(side="left", padx=(0, 5))
         ctk.CTkButton(add_target_bar, text="Из активных", width=95, fg_color="gray35", command=self.open_process_picker).pack(side="left")
 
-        self.targets_scroll = ctk.CTkScrollableFrame(right_col, height=270)
+        self.targets_scroll = ctk.CTkScrollableFrame(right_col, height=260)
         self.targets_scroll.pack(fill="both", expand=True, padx=10, pady=(4, 10))
-
     def refresh_lists_ui(self):
         for w in self.games_scroll.winfo_children():
             w.destroy()
@@ -296,7 +384,6 @@ class GameFreezeBoosterApp(ctk.CTk):
             self.refresh_lists_ui()
 
     def open_process_picker(self):
-        """Окно выбора из запущенных сейчас программ с отображением потребления ОЗУ."""
         picker = ctk.CTkToplevel(self)
         picker.title("Выбор запущенных процессов")
         picker.geometry("460x480")
@@ -369,6 +456,8 @@ class GameFreezeBoosterApp(ctk.CTk):
             text=f"🟢 БУСТ АКТИВЕН ({game_name}) — заморожено процессов: {len(self.suspended_pids)}",
             text_color="#2ecc71"
         ))
+        self.update_tray_state(True, f"GameFreeze Booster — АКТИВЕН ({game_name})")
+
         if frozen_names:
             self.log(f"\n❄️ Игра [{game_name}] активна! Заморожены: {', '.join(sorted(frozen_names))} ({len(self.suspended_pids)} процессов).")
         else:
@@ -396,6 +485,7 @@ class GameFreezeBoosterApp(ctk.CTk):
             text="⚪ Ожидание запуска игры...",
             text_color="#4ea8de"
         ))
+        self.update_tray_state(False, "GameFreeze Booster — Ожидание игры")
         self.log(f"🔥 Завершение [{prev_game}]: разморожено процессов — {resumed_count}. Все программы работают в штатном режиме.")
 
     def emergency_resume_all(self):
@@ -450,11 +540,6 @@ class GameFreezeBoosterApp(ctk.CTk):
     def log(self, msg):
         self.after(0, lambda: (self.log_box.insert("end", msg + "\n"), self.log_box.see("end")))
 
-    def on_close(self):
-        self.monitor_running = False
-        self.emergency_resume_all()
-        self.destroy()
-
 if __name__ == "__main__":
     if not is_admin():
         ctypes.windll.shell32.ShellExecuteW(
@@ -464,3 +549,4 @@ if __name__ == "__main__":
 
     app = GameFreezeBoosterApp()
     app.mainloop()
+
