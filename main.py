@@ -62,6 +62,10 @@ def create_tray_icon_image(active=False):
     draw.line((19, size - 19, size - 19, 19), fill="white", width=4)
     return img
 
+def resource_path(relative_path):
+    base_path = getattr(sys, "_MEIPASS", os.path.abspath("."))
+    return os.path.join(base_path, relative_path)
+
 class GameFreezeBoosterApp(ctk.CTk):
     def __init__(self):
         super().__init__()
