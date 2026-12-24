@@ -73,6 +73,10 @@ class GameFreezeBoosterApp(ctk.CTk):
         self.title("GameFreeze Booster v1.1 — Auto-Pause Optimizer")
         self.geometry("920x700")
         self.minsize(860, 650)
+        icon_file = resource_path("booster_icon.ico")
+        if os.path.exists(icon_file):
+            self.after(200, lambda: self.iconbitmap(icon_file))
+
 
         self.config_data = self.load_config()
         self.games_list = list(self.config_data.get("games", DEFAULT_GAMES))
